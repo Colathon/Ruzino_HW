@@ -29,6 +29,12 @@ class Hd_RUZINO_Light : public HdLight {
         float& sample_light_pdf,
         const std::function<float()>& uniform_float) = 0;
     virtual Color Intersect(const GfRay& ray, float& depth) = 0;
+    // Solid-angle PDF of this light producing direction (pos->hit_pos) from pos.
+    // Returns 0 if hit_pos is not on this light.
+    virtual float Pdf(
+        const GfVec3f& pos,
+        const GfVec3f& dir,
+        const GfVec3f& hit_pos) = 0;
 
     bool IsDomeLight();
 
@@ -57,6 +63,7 @@ class Hd_RUZINO_Sphere_Light : public Hd_RUZINO_Light {
         float& sample_light_pdf,
         const std::function<float()>& uniform_float) override;
     Color Intersect(const GfRay& ray, float& depth) override;
+    float Pdf(const GfVec3f& pos, const GfVec3f& dir, const GfVec3f& hit_pos) override;
     void Sync(HdSceneDelegate* sceneDelegate, HdRenderParam* renderParam, HdDirtyBits* dirtyBits)
         override;
     float radius;
@@ -80,6 +87,7 @@ class Hd_RUZINO_Dome_Light : public Hd_RUZINO_Light {
         float& sample_light_pdf,
         const std::function<float()>& uniform_float) override;
     Color Intersect(const GfRay& ray, float& depth) override;
+    float Pdf(const GfVec3f& pos, const GfVec3f& dir, const GfVec3f& hit_pos) override;
     void _PrepareDomeLight(SdfPath const& id, HdSceneDelegate* scene_delegate);
     void Sync(HdSceneDelegate* sceneDelegate, HdRenderParam* renderParam, HdDirtyBits* dirtyBits)
         override;
@@ -109,6 +117,7 @@ class Hd_RUZINO_Distant_Light : public Hd_RUZINO_Light {
         float& sample_light_pdf,
         const std::function<float()>& uniform_float) override;
     Color Intersect(const GfRay& ray, float& depth) override;
+    float Pdf(const GfVec3f& pos, const GfVec3f& dir, const GfVec3f& hit_pos) override;
 
    private:
     float angle;
@@ -130,6 +139,7 @@ class Hd_RUZINO_Rect_Light : public Hd_RUZINO_Light {
         float& sample_light_pdf,
         const std::function<float()>& uniform_float) override;
     Color Intersect(const GfRay& ray, float& depth) override;
+    float Pdf(const GfVec3f& pos, const GfVec3f& dir, const GfVec3f& hit_pos) override;
     void Sync(HdSceneDelegate* sceneDelegate, HdRenderParam* renderParam, HdDirtyBits* dirtyBits)
         override;
 
@@ -140,6 +150,8 @@ class Hd_RUZINO_Rect_Light : public Hd_RUZINO_Light {
     GfVec3f corner3;
     float width;
     float height;
+    float area;
+    GfVec3f irradiance;
     GfVec3f power;
 };
 

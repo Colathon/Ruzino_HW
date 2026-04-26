@@ -64,6 +64,7 @@ class Integrator {
     bool VisibilityTest(const GfVec3f& begin, const GfVec3f& end);
 
     Color EstimateDirectLight(SurfaceInteraction& si, const std::function<float()>& uniform_float);
+    float PdfLights(const GfVec3f& pos, const GfVec3f& dir, const GfVec3f& hit_pos);
 
     const Hd_RUZINO_Camera* camera_;
     HdRenderThread* render_thread_;
@@ -80,8 +81,7 @@ class SamplingIntegrator : public Integrator {
     }
 
    protected:
-    unsigned spp = 8;
-//    unsigned spp = 4;
+    unsigned spp = 64;
 
     void _writeBuffer(unsigned x, unsigned y, VtValue color);
 

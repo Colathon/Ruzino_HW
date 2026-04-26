@@ -26,7 +26,7 @@ NODE_EXECUTION_FUNCTION(shadow_mapping)
     texture_desc.array_size = lights.size();
     // texture_desc.array_size = 1;
     texture_desc.size = GfVec2i(resolution);
-    texture_desc.format = HdFormatUNorm8Vec4;
+    texture_desc.format = HdFormatFloat32Vec4;
     auto shadow_map_texture = resource_allocator.create(texture_desc);
 
     auto shaderPath = params.get_input<std::string>("Shader");
@@ -74,9 +74,11 @@ NODE_EXECUTION_FUNCTION(shadow_mapping)
                                            light_params.GetPosition()[1],
                                            light_params.GetPosition()[2] };
 
+                GfVec3f lookDir(0, 0, -1);
+                GfVec3f lookTarget = light_position + lookDir;
                 light_view_mat = GfMatrix4f().SetLookAt(
-                    light_position, GfVec3f(0, 0, 0), GfVec3f(0, 0, 1));
-                frustum.SetPerspective(120.f, 1.0, 1, 25.f);
+                    light_position, lookTarget, GfVec3f(0, 1, 0));
+                frustum.SetPerspective(120.f, 1.0, 0.1f, 100.f);
                 light_projection_mat =
                     GfMatrix4f(frustum.ComputeProjectionMatrix());
 

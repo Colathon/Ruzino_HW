@@ -1,6 +1,5 @@
 # Build compile definitions list
 set(GEOMETRY_NODES_COMPILE_DEFS NOMINMAX)
-add_compile_options("/openmp")
 if(ENABLE_GEOM_USD_EXTENSION)
 	list(APPEND GEOMETRY_NODES_COMPILE_DEFS GEOM_USD_EXTENSION=1)
 endif()

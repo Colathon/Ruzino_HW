@@ -1,5 +1,7 @@
 #include "light.h"
 
+#include <algorithm>
+#include <cmath>
 #include <spdlog/spdlog.h>
 
 #include "pxr/base/gf/plane.h"
@@ -147,6 +149,29 @@ Color Hd_RUZINO_Sphere_Light::Sample(
     return irradiance / M_PI;
 }
 
+float Hd_RUZINO_Sphere_Light::Pdf(
+    const GfVec3f& pos,
+    const GfVec3f& dir,
+    const GfVec3f& hit_pos)
+{
+    // Verify hit_pos is on this sphere
+    if (std::abs((hit_pos - position).GetLength() - radius) > 0.05f * radius)
+        return 0.f;
+
+    GfVec3f worldSampledDir = (hit_pos - position).GetNormalized();
+    GfVec3f dirFromLightToPos = (pos - position).GetNormalized();
+    float cosTerm = GfDot(worldSampledDir, dirFromLightToPos);
+    if (cosTerm <= 0.f) return 0.f;
+
+    float sample_pos_pdf = cosTerm / float(M_PI);
+    GfVec3f dirN = dir.GetNormalized();
+    float cosVal = GfDot(-dirN, worldSampledDir);
+    if (cosVal <= 0.f) return 0.f;
+
+    float dist = (hit_pos - pos).GetLength();
+    return sample_pos_pdf / (radius * radius) / cosVal * (dist * dist);
+}
+
 Color Hd_RUZINO_Sphere_Light::Intersect(const GfRay& ray, float& depth)
 {
     double distance;
@@ -206,6 +231,14 @@ Color Hd_RUZINO_Dome_Light::Sample(
     sampled_light_pos = dir * std::numeric_limits<float>::max() / 100.f;
 
     return Le(dir);
+}
+
+float Hd_RUZINO_Dome_Light::Pdf(
+    const GfVec3f& /*pos*/,
+    const GfVec3f& /*dir*/,
+    const GfVec3f& /*hit_pos*/)
+{
+    return 1.0f / (4.0f * float(M_PI));
 }
 
 Color Hd_RUZINO_Dome_Light::Intersect(const GfRay& ray, float& depth)
@@ -301,6 +334,19 @@ void Hd_RUZINO_Distant_Light::Sync(
         GfVec3f(transform.TransformDir(GfVec3f(0, 0, -1)).GetNormalized());
 }
 
+float Hd_RUZINO_Distant_Light::Pdf(
+    const GfVec3f& /*pos*/,
+    const GfVec3f& dir,
+    const GfVec3f& /*hit_pos*/)
+{
+    GfVec3f dirN = dir.GetNormalized();
+    float cosAngle = GfDot(dirN, direction);
+    if (cosAngle <= std::cos((double)angle)) return 0.f;
+    float sinTheta = sqrtf(std::max(0.0f, 1.0f - cosAngle * cosAngle));
+    if (sinTheta < 1e-6f) return 1.0f / (2.0f * float(M_PI) * angle * angle);
+    return 1.0f / (sinTheta * 2.0f * float(M_PI) * angle);
+}
+
 Color Hd_RUZINO_Distant_Light::Sample(
     const GfVec3f& pos,
     GfVec3f& dir,
@@ -341,13 +387,78 @@ Color Hd_RUZINO_Rect_Light::Sample(
     float& sample_light_pdf,
     const std::function<float()>& uniform_float)
 {
-    return {};
+    float u = uniform_float();
+    float v = uniform_float();
+    sampled_light_pos = corner0 + u * (corner2 - corner0) + v * (corner1 - corner0);
+    dir = (sampled_light_pos - pos).GetNormalized();
+    float distSq = (sampled_light_pos - pos).GetLengthSq();
+
+    GfVec3f normal = GfCross(corner2 - corner0, corner1 - corner0).GetNormalized();
+    float cosThetaL = GfDot(normal, -dir);
+
+    if (cosThetaL <= 1e-6) {
+        sample_light_pdf = 0;
+        return { 0, 0, 0 };
+    }
+
+    sample_light_pdf = distSq / (area * cosThetaL);
+    return irradiance / M_PI;
+}
+
+float Hd_RUZINO_Rect_Light::Pdf(
+    const GfVec3f& pos,
+    const GfVec3f& dir,
+    const GfVec3f& hit_pos)
+{
+    GfVec3f normal = GfCross(corner2 - corner0, corner1 - corner0).GetNormalized();
+    GfVec3f dirN   = dir.GetNormalized();
+    float cosThetaL = GfDot(normal, -dirN);
+    if (cosThetaL <= 1e-6f) return 0.f;
+
+    // Check hit_pos is inside the rectangle
+    GfVec3f vp = hit_pos - corner0;
+    GfVec3f v0 = corner2 - corner0;
+    GfVec3f v1 = corner1 - corner0;
+    float u = GfDot(v0, vp) / GfDot(v0, v0);
+    float v = GfDot(v1, vp) / GfDot(v1, v1);
+    if (u < -0.01f || u > 1.01f || v < -0.01f || v > 1.01f) return 0.f;
+
+    float distSq = (hit_pos - pos).GetLengthSq();
+    return distSq / (area * cosThetaL);
 }
 
 // HW7_TODO: implement the intersect function for rectangle light, you can refer to the sphere light, but you need to consider the fact that rectangle light is not a point light source.
 Color Hd_RUZINO_Rect_Light::Intersect(const GfRay& ray, float& depth)
 {
-    return {};
+    GfVec3f normal = GfCross(corner2 - corner0, corner1 - corner0).GetNormalized();
+    float denom = GfDot(normal, GfVec3f(ray.GetDirection()));
+    if (denom >= -1e-6) return { 0, 0, 0 };
+
+    float d = GfDot(normal, corner0);
+    float t = (d - GfDot(normal, GfVec3f(ray.GetStartPoint()))) / denom;
+    if (t < 0) return { 0, 0, 0 };
+
+    GfVec3f p = GfVec3f(ray.GetPoint(t));
+
+    // Check if inside rectangle using coordinate mapping
+    GfVec3f v0 = corner2 - corner0;
+    GfVec3f v1 = corner1 - corner0;
+    GfVec3f vp = p - corner0;
+
+    float d00 = GfDot(v0, v0);
+    float d11 = GfDot(v1, v1);
+    float d0p = GfDot(v0, vp);
+    float d1p = GfDot(v1, vp);
+
+    float u = d0p / d00;
+    float v = d1p / d11;
+
+    if (u >= 0 && u <= 1 && v >= 0 && v <= 1) {
+        depth = t;
+        return irradiance / M_PI;
+    }
+
+    return { 0, 0, 0 };
 }
 
 void Hd_RUZINO_Rect_Light::Sync(
@@ -376,11 +487,15 @@ void Hd_RUZINO_Rect_Light::Sync(
 
     auto diffuse = sceneDelegate->GetLightParamValue(id, HdLightTokens->diffuse)
                        .Get<float>();
+    auto intensity = sceneDelegate->GetLightParamValue(id, HdLightTokens->intensity)
+                       .GetWithDefault<float>(1.0f);
     power = sceneDelegate->GetLightParamValue(id, HdLightTokens->color)
                 .Get<GfVec3f>() *
-            diffuse;
+            diffuse * intensity;
 
     // HW7_TODO: calculate irradiance
+    area = width * height;
+    irradiance = power / area;
 }
 
 RUZINO_NAMESPACE_CLOSE_SCOPE

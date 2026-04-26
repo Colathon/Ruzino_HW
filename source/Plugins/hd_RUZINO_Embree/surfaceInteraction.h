@@ -47,13 +47,16 @@ SurfaceInteraction::Sample(GfVec3f& dir, float& pdf, const std::function<float()
 
 inline Color SurfaceInteraction::Eval(GfVec3f wi) const
 {
-    auto wo = WorldToTangent(this->wo);
-    return material->Eval(wi, wo, texcoord);
+    auto wo_t = WorldToTangent(this->wo);
+    auto wi_t = WorldToTangent(wi);
+    return material->Eval(wi_t, wo_t, texcoord);
 }
 
 inline float SurfaceInteraction::Pdf(GfVec3f wi, GfVec3f wo) const
 {
-    return material->Pdf(wi, wo, texcoord);
+    auto wi_t = WorldToTangent(wi);
+    auto wo_t = WorldToTangent(wo);
+    return material->Pdf(wi_t, wo_t, texcoord);
 }
 
 inline void SurfaceInteraction::PrepareTransforms()

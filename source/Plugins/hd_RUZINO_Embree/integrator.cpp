@@ -243,29 +243,60 @@ static float PowerHeuristic(float f, float g)
     return f * f / (f * f + g * g);
 }
 
+float Integrator::PdfLights(
+    const GfVec3f& pos,
+    const GfVec3f& dir,
+    const GfVec3f& hit_pos)
+{
+    auto N = render_param->lights->size();
+    if (N == 0) return 0.f;
+    float total = 0.f;
+    for (auto light : (*render_param->lights))
+        total += light->Pdf(pos, dir, hit_pos);
+    return total / float(N);
+}
+
 Color Integrator::EstimateDirectLight(
     SurfaceInteraction& si,
     const std::function<float()>& uniform_float)
 {
-    // Sample the lights.
-    GfVec3f wi;
-    float sample_light_pdf;
+    // --- Light sampling leg ---
+    GfVec3f wi_light;
+    float pdf_light;
     GfVec3f sampled_light_pos;
-    auto sample_light_luminance = SampleLights(
-        si.position, wi, sampled_light_pos, sample_light_pdf, uniform_float);
-    auto brdfVal = si.Eval(wi);
-    GfVec3f contribution_by_sample_lights{ 0 };
+    auto light_L = SampleLights(
+        si.position, wi_light, sampled_light_pos, pdf_light, uniform_float);
 
-    if (this->VisibilityTest(
-            si.position + 0.0001f * si.geometricNormal, sampled_light_pos)) {
-        contribution_by_sample_lights =
-            GfCompMult(sample_light_luminance, brdfVal) *
-            abs(GfDot(si.shadingNormal, wi)) / sample_light_pdf;
+    GfVec3f contrib_light{ 0 };
+    if (pdf_light > 1e-7f &&
+        VisibilityTest(si.position + 0.0001f * si.geometricNormal, sampled_light_pos)) {
+        auto brdf_f    = si.Eval(wi_light);
+        float brdf_pdf = si.Pdf(wi_light, si.wo);
+        float w        = PowerHeuristic(pdf_light, brdf_pdf);
+        contrib_light  = GfCompMult(light_L, brdf_f) *
+                        std::abs(GfDot(si.shadingNormal, wi_light)) * w / pdf_light;
     }
 
-    // HW7_TODO: Sample BRDF (optional)
+    // --- BRDF sampling leg (MIS with direct lights) ---
+    GfVec3f wi_brdf;
+    float pdf_brdf;
+    GfVec3f brdf_f = si.Sample(wi_brdf, pdf_brdf, uniform_float);
 
-    return contribution_by_sample_lights;
+    GfVec3f contrib_brdf{ 0 };
+    if (pdf_brdf > 1e-7f) {
+        GfRay brdf_ray(si.position + 0.0001f * si.geometricNormal, wi_brdf);
+        GfVec3f hit_light_pos;
+        auto light_L2 = IntersectLights(brdf_ray, hit_light_pos);
+        if (light_L2 != GfVec3f(0) &&
+            VisibilityTest(si.position + 0.0001f * si.geometricNormal, hit_light_pos)) {
+            float pdf_light2 = PdfLights(si.position, wi_brdf, hit_light_pos);
+            float w          = PowerHeuristic(pdf_brdf, pdf_light2);
+            contrib_brdf     = GfCompMult(light_L2, brdf_f) *
+                           std::abs(GfDot(si.shadingNormal, wi_brdf)) * w / pdf_brdf;
+        }
+    }
+
+    return contrib_light + contrib_brdf;
 }
 
 void SamplingIntegrator::_writeBuffer(unsigned x, unsigned y, VtValue color)

@@ -2,6 +2,7 @@
 
 #include "../camera.h"
 #include "../light.h"
+#include "pxr/base/gf/frustum.h"
 #include "nodes/core/def/node_def.hpp"
 #include "pxr/base/gf/matrix4f.h"
 #include "pxr/imaging/glf/simpleLight.h"
@@ -123,12 +124,31 @@ NODE_EXECUTION_FUNCTION(deferred_lighting)
             auto position4 = light_params.GetPosition();
             pxr::GfVec3f position3(position4[0], position4[1], position4[2]);
 
-            if (lights[i]->Get(HdLightTokens->radius).IsHolding<float>()) {
-                auto radius =
-                    lights[i]->Get(HdLightTokens->radius).Get<float>();
+            GfMatrix4f light_view_mat;
+            GfMatrix4f light_projection_mat;
+
+            if (lights[i]->GetLightType() == HdPrimTypeTokens->sphereLight) {
+                GfFrustum frustum;
+                GfVec3f lookDir3(0, 0, -1);
+                GfVec3f lookTarget3 = position3 + lookDir3;
+                light_view_mat = GfMatrix4f().SetLookAt(
+                    position3, lookTarget3, GfVec3f(0, 1, 0));
+                frustum.SetPerspective(120.f, 1.0, 0.1f, 100.f);
+                light_projection_mat =
+                    GfMatrix4f(frustum.ComputeProjectionMatrix());
+
+                float radius = 0.0f;
+                if (lights[i]->Get(HdLightTokens->radius).IsHolding<float>()) {
+                    radius = lights[i]->Get(HdLightTokens->radius).Get<float>();
+                }
 
                 light_vector.emplace_back(
-                    GfMatrix4f(), GfMatrix4f(), position3, 0.f, diffuse3, i);
+                    light_projection_mat,
+                    light_view_mat,
+                    position3,
+                    radius,
+                    diffuse3,
+                    i);
             }
 
             // You can add directional light here, and also the corresponding

@@ -48,5 +48,10 @@ void main() {
         tangent = normalize(cross(bitangent, normal));
     }
     tangent = normalize(tangent - dot(tangent, normal) * normal);
-    vec3 bitangent = normalize(cross(tangent,normal));
+    vec3 bitangent = normalize(cross(normal, tangent));
+
+    // HW6_TODO: Apply normal map here. Use normal textures to modify vertex normals.
+    vec3 n = normalmap_value * 2.0 - 1.0;
+    mat3 TBN = mat3(tangent, bitangent, normal);
+    normal = normalize(TBN * n);
 }

@@ -2,6 +2,8 @@
 
 #include "material.h"
 
+#include <algorithm>
+#include <cmath>
 #include <spdlog/spdlog.h>
 
 #include "RHI/internal/map.h"
@@ -224,6 +226,64 @@ void Hd_RUZINO_Material::Finalize(HdRenderParam* renderParam)
     HdMaterial::Finalize(renderParam);
 }
 
+// --- GGX (Cook-Torrance) BRDF helpers ---
+
+static float DistributionGGX(float NdotH, float alpha2)
+{
+    float denom = NdotH * NdotH * (alpha2 - 1.0f) + 1.0f;
+    return alpha2 / (float(M_PI) * denom * denom);
+}
+
+static float GeometrySmithG1(float NdotV, float alpha2)
+{
+    if (NdotV <= 0.0f) return 0.0f;
+    return 2.0f * NdotV / (NdotV + sqrtf(alpha2 + (1.0f - alpha2) * NdotV * NdotV));
+}
+
+static GfVec3f FresnelSchlick(float cosTheta, const GfVec3f& F0)
+{
+    float t = powf(1.0f - std::max(cosTheta, 0.0f), 5.0f);
+    return F0 + (GfVec3f(1.0f) - F0) * t;
+}
+
+// PDF of sampling direction wi given wo, using mixture of cosine-diffuse + GGX-specular.
+// All directions in tangent space (N = (0,0,1)).
+static float MixedBrdfPdf(float NdotH, float VdotH, float NdotL, float alpha2, float p_spec)
+{
+    float D = DistributionGGX(NdotH, alpha2);
+    float pdf_spec = (VdotH > 1e-6f) ? D * NdotH / (4.0f * VdotH) : 0.0f;
+    float pdf_diff = NdotL / float(M_PI);
+    return p_spec * pdf_spec + (1.0f - p_spec) * pdf_diff;
+}
+
+Color Hd_RUZINO_Material::Eval(GfVec3f wi, GfVec3f wo, GfVec2f texcoord)
+{
+    auto record = SampleMaterialRecord(texcoord);
+
+    float NdotL = wi[2];  // cos(theta_i) in tangent space
+    float NdotV = wo[2];  // cos(theta_o)
+    if (NdotL <= 0.0f || NdotV <= 0.0f) return { 0, 0, 0 };
+
+    GfVec3f h = (wi + wo).GetNormalized();
+    float NdotH = std::max(h[2], 0.0f);
+    float VdotH = std::max(GfDot(wo, h), 0.0f);
+
+    float alpha  = std::max(record.roughness * record.roughness, 0.001f);
+    float alpha2 = alpha * alpha;
+
+    GfVec3f F0 = GfVec3f(0.04f) * (1.0f - record.metallic) +
+                 record.diffuseColor * record.metallic;
+    GfVec3f F = FresnelSchlick(VdotH, F0);
+    float   D = DistributionGGX(NdotH, alpha2);
+    float   G = GeometrySmithG1(NdotV, alpha2) * GeometrySmithG1(NdotL, alpha2);
+
+    GfVec3f specular = F * (D * G / (4.0f * NdotV * NdotL + 1e-7f));
+    GfVec3f kd       = (GfVec3f(1.0f) - F) * (1.0f - record.metallic);
+    GfVec3f diffuse  = GfCompMult(kd, record.diffuseColor) / float(M_PI);
+
+    return diffuse + specular;
+}
+
 Color Hd_RUZINO_Material::Sample(
     const GfVec3f& wo,
     GfVec3f& wi,
@@ -231,26 +291,63 @@ Color Hd_RUZINO_Material::Sample(
     GfVec2f texcoord,
     const std::function<float()>& uniform_float)
 {
-    auto sample2D = GfVec2f{ uniform_float(), uniform_float() };
-
-    wi = CosineWeightedDirection(sample2D, pdf);
-    return Eval(wi, wo, texcoord);
-}
-
-Color Hd_RUZINO_Material::Eval(GfVec3f wi, GfVec3f wo, GfVec2f texcoord)
-{
     auto record = SampleMaterialRecord(texcoord);
 
-    GfVec3f diffuseColor = record.diffuseColor;
+    float alpha  = std::max(record.roughness * record.roughness, 0.001f);
+    float alpha2 = alpha * alpha;
+    GfVec3f F0   = GfVec3f(0.04f) * (1.0f - record.metallic) +
+                   record.diffuseColor * record.metallic;
+    float F0_avg = (F0[0] + F0[1] + F0[2]) / 3.0f;
+    // Probability of specular sampling: higher for metals and low roughness
+    float p_spec = std::clamp(F0_avg + (1.0f - F0_avg) * record.metallic, 0.1f, 0.9f);
 
-    GfVec3f result = diffuseColor / M_PI;
+    if (uniform_float() < p_spec) {
+        // Sample half-vector from GGX NDF, then reflect
+        float xi1 = uniform_float(), xi2 = uniform_float();
+        float phi      = 2.0f * float(M_PI) * xi1;
+        float cosTheta = sqrtf((1.0f - xi2) / (1.0f + (alpha2 - 1.0f) * xi2));
+        float sinTheta = sqrtf(std::max(0.0f, 1.0f - cosTheta * cosTheta));
+        GfVec3f h(sinTheta * cosf(phi), sinTheta * sinf(phi), cosTheta);
 
-    return result;
+        float VdotH = GfDot(wo, h);
+        if (VdotH <= 0.0f) { pdf = 0.0f; return { 0, 0, 0 }; }
+        wi = (2.0f * VdotH * h - wo).GetNormalized();
+        if (wi[2] <= 0.0f) { pdf = 0.0f; return { 0, 0, 0 }; }
+
+        float NdotH = h[2];
+        pdf = MixedBrdfPdf(NdotH, VdotH, wi[2], alpha2, p_spec);
+    } else {
+        // Cosine-weighted diffuse sample
+        float diff_pdf;
+        wi = CosineWeightedDirection({ uniform_float(), uniform_float() }, diff_pdf);
+        if (wi[2] <= 0.0f) { pdf = 0.0f; return { 0, 0, 0 }; }
+
+        GfVec3f h   = (wi + wo).GetNormalized();
+        float NdotH = std::max(h[2], 0.0f);
+        float VdotH = std::max(GfDot(wo, h), 1e-6f);
+        pdf = MixedBrdfPdf(NdotH, VdotH, wi[2], alpha2, p_spec);
+    }
+
+    if (pdf < 1e-7f) return { 0, 0, 0 };
+    return Eval(wi, wo, texcoord);
 }
 
 float Hd_RUZINO_Material::Pdf(GfVec3f wi, GfVec3f wo, GfVec2f texcoord)
 {
-    return 0;
+    auto record = SampleMaterialRecord(texcoord);
+    if (wi[2] <= 0.0f || wo[2] <= 0.0f) return 0.0f;
+
+    float alpha  = std::max(record.roughness * record.roughness, 0.001f);
+    float alpha2 = alpha * alpha;
+    GfVec3f F0   = GfVec3f(0.04f) * (1.0f - record.metallic) +
+                   record.diffuseColor * record.metallic;
+    float F0_avg = (F0[0] + F0[1] + F0[2]) / 3.0f;
+    float p_spec = std::clamp(F0_avg + (1.0f - F0_avg) * record.metallic, 0.1f, 0.9f);
+
+    GfVec3f h   = (wi + wo).GetNormalized();
+    float NdotH = std::max(h[2], 0.0f);
+    float VdotH = std::max(GfDot(wo, h), 1e-6f);
+    return MixedBrdfPdf(NdotH, VdotH, wi[2], alpha2, p_spec);
 }
 
 RUZINO_NAMESPACE_CLOSE_SCOPE

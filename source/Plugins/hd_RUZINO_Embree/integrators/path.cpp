@@ -27,17 +27,26 @@ GfVec3f PathIntegrator::EstimateOutGoingRadiance(
     }
 
     SurfaceInteraction si;
-    if (!Intersect(ray, si)) {
+    bool hitGeom = Intersect(ray, si);
+
+    GfVec3f intersectPos;
+    GfVec3f lightColor = IntersectLights(ray, intersectPos);
+    float lightDepth = (lightColor != GfVec3f(0)) ? (intersectPos - GfVec3f(ray.GetStartPoint())).GetLength() : std::numeric_limits<float>::infinity();
+    float geomDepth = hitGeom ? (si.position - GfVec3f(ray.GetStartPoint())).GetLength() : std::numeric_limits<float>::infinity();
+
+    if (lightDepth < geomDepth) {
+        if (recursion_depth == 0) {
+            return lightColor;
+        }
+        return GfVec3f{ 0, 0, 0 };
+    }
+
+    if (!hitGeom) {
         if (recursion_depth == 0) {
             return IntersectDomeLight(ray);
         }
 
         return GfVec3f{ 0, 0, 0 };
-    }
-
-    // This can be customized : Do we want to see the lights? (Other than dome
-    // lights?)
-    if (recursion_depth == 0) {
     }
 
     // Flip the normal if opposite
@@ -46,15 +55,32 @@ GfVec3f PathIntegrator::EstimateOutGoingRadiance(
         si.PrepareTransforms();
     }
 
-    GfVec3f color{ 0 };
     GfVec3f directLight = EstimateDirectLight(si, uniform_float);
 
     // HW7_TODO: Estimate global lighting here.
     GfVec3f globalLight = GfVec3f{ 0.f };
 
-    color = directLight + globalLight;
+    float rr_prob = 0.8f;
+    if (recursion_depth >= 3) {
+        if (uniform_float() > rr_prob) {
+            return directLight;
+        }
+    }
 
-    return color;
+    GfVec3f wi;
+    float pdf;
+    GfVec3f f = si.Sample(wi, pdf, uniform_float);
+    if (pdf > 1e-5f) {
+        float cosTheta = std::abs(GfDot(wi, si.shadingNormal));
+        GfRay next_ray(si.position + wi * 0.001f, wi);
+        GfVec3f li = EstimateOutGoingRadiance(next_ray, uniform_float, recursion_depth + 1);
+        globalLight = GfCompMult(f, li) * cosTheta / pdf;
+        if (recursion_depth >= 3) {
+            globalLight /= rr_prob;
+        }
+    }
+
+    return directLight + globalLight;
 }
 
 RUZINO_NAMESPACE_CLOSE_SCOPE

@@ -31,7 +31,6 @@ NODE_DECLARATION_FUNCTION(hw6_arap)
     b.add_input<float>("Lambda").default_val(1.0f).min(0.0f).max(100.0f);
     
     b.add_output<std::vector<glm::vec2>>("OutputUV");
-    b.add_output<Geometry>("FlatMesh");
 }
 
 NODE_EXECUTION_FUNCTION(hw6_arap)
@@ -118,6 +117,7 @@ NODE_EXECUTION_FUNCTION(hw6_arap)
     }
 
     /* -------------------------- Boundary Conditions ------------------------- */
+    // 关键分析点：ARAP 固定 1 个点，ASAP/Hybrid 必须固定 2 个点防止缩放坍缩
     bool fix_two_points = (mode != 0); 
     
     int fixed_v1 = 0; 
@@ -252,18 +252,7 @@ NODE_EXECUTION_FUNCTION(hw6_arap)
     }
 
     params.set_output("OutputUV", uv_result);
-    auto flat_mesh = operand_to_openmesh(&input);
-    for (int i = 0; i < n_verts; ++i) {
-        auto vh = flat_mesh->vertex_handle(i);
-        auto p = flat_mesh->point(vh);
-        p[0] = static_cast<float>(U(0, i)); 
-        p[1] = static_cast<float>(U(1, i)); 
-        p[2] = 0.0f; 
-        flat_mesh->set_point(vh, p);
-    }
-    auto flat_geom = openmesh_to_operand(flat_mesh.get());
-    params.set_output("FlatMesh", std::move(*flat_geom));
-    return true;
+    return true; 
 }
 
 NODE_DECLARATION_UI(hw6_arap);
